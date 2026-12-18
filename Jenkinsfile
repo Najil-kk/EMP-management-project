@@ -88,7 +88,8 @@ pipeline {
                     rm -rf "${BUNDLE_DIR}"
                     mkdir -p "${BUNDLE_DIR}/nginx"
                     cp docker-compose.yml "${BUNDLE_DIR}/docker-compose.yml"
-                    cp nginx/default.conf "${BUNDLE_DIR}/nginx/default.conf"
+                    mkdir -p deploy-bundle/nginx
+                    cp default.conf deploy-bundle/nginx/default.conf
                     ls -lh "${BUNDLE_DIR}"
                 '''
             }
