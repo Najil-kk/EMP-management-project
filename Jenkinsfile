@@ -46,7 +46,7 @@ pipeline {
                 sh '''#!/bin/bash
                     set -euo pipefail
                     . .venv/bin/activate
-                    python -m pytest tests -v --junitxml=test-results.xml
+                    python -m pytest -v --junitxml=test-results.xml
                 '''
             }
             post {
