@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -8,7 +9,6 @@ pipeline {
         timeout(time: 30, unit: 'MINUTES')
     }
 
-    // Starts the pipeline on every push when the GitHub webhook is configured.
     triggers {
         githubPush()
     }
@@ -17,11 +17,17 @@ pipeline {
         IMAGE_NAME            = 'najil123/flask-mysql-notes'
         DOCKER_CREDENTIALS_ID = 'dockerhub-creds'
         IMAGE_TAG             = "${env.BUILD_NUMBER}"
-        BUNDLE_DIR            = 'deploy-bundle'
-        REMOTE_DIR            = 'employee-management'
+
+        EC2_HOST       = '98.92.88.4'
+        SSH_USER       = 'ubuntu'
+        SSH_KEY_PATH   = '/var/lib/jenkins/.ssh/ec2-key.pem'
+
+        BUNDLE_DIR     = 'deploy-bundle'
+        REMOTE_DIR     = 'employee-management'
     }
 
     stages {
+
         stage('Checkout Source Code') {
             steps {
                 checkout scm
@@ -51,7 +57,8 @@ pipeline {
             }
             post {
                 always {
-                    junit allowEmptyResults: true, testResults: 'test-results.xml'
+                    junit allowEmptyResults: true,
+                          testResults: 'test-results.xml'
                 }
             }
         }
@@ -60,7 +67,9 @@ pipeline {
             steps {
                 sh '''#!/bin/bash
                     set -euo pipefail
-                    docker build -t "${IMAGE_NAME}:${IMAGE_TAG}" -t "${IMAGE_NAME}:latest" .
+                    docker build \
+                        -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+                        -t "${IMAGE_NAME}:latest" .
                     docker image ls "${IMAGE_NAME}"
                 '''
             }
@@ -68,13 +77,21 @@ pipeline {
 
         stage('Push Image to Docker Hub') {
             steps {
-                withCredentials([usernamePassword(credentialsId: env.DOCKER_CREDENTIALS_ID,
-                                                  usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')]) {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: env.DOCKER_CREDENTIALS_ID,
+                        usernameVariable: 'DH_USER',
+                        passwordVariable: 'DH_PASS'
+                    )
+                ]) {
                     sh '''#!/bin/bash
                         set -euo pipefail
-                        echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
+                        echo "$DH_PASS" | docker login \
+                            -u "$DH_USER" --password-stdin
+
                         docker push "${IMAGE_NAME}:${IMAGE_TAG}"
                         docker push "${IMAGE_NAME}:latest"
+
                         docker logout
                     '''
                 }
@@ -85,11 +102,17 @@ pipeline {
             steps {
                 sh '''#!/bin/bash
                     set -euo pipefail
+
                     rm -rf "${BUNDLE_DIR}"
+
                     mkdir -p "${BUNDLE_DIR}/nginx"
-                    cp docker-compose.yml "${BUNDLE_DIR}/docker-compose.yml"
-                    mkdir -p deploy-bundle/nginx
-                    cp default.conf deploy-bundle/nginx/default.conf
+
+                    cp docker-compose.yml \
+                       "${BUNDLE_DIR}/docker-compose.yml"
+
+                    cp default.conf \
+                       "${BUNDLE_DIR}/nginx/default.conf"
+
                     ls -lh "${BUNDLE_DIR}"
                 '''
             }
@@ -98,37 +121,75 @@ pipeline {
         stage('Deploy to AWS EC2') {
             steps {
                 withCredentials([
-                    sshUserPrivateKey(credentialsId: 'ec2-ssh-key', keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER'),
-                    string(credentialsId: 'ec2-host', variable: 'EC2_HOST'),
-                    file(credentialsId: 'ems-env-file', variable: 'ENV_FILE'),
-                    usernamePassword(credentialsId: env.DOCKER_CREDENTIALS_ID, usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')
+                    usernamePassword(
+                        credentialsId: env.DOCKER_CREDENTIALS_ID,
+                        usernameVariable: 'DH_USER',
+                        passwordVariable: 'DH_PASS'
+                    )
                 ]) {
                     sh '''#!/bin/bash
                         set -euo pipefail
-                        SSH_OPTS=(-i "$SSH_KEY" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$WORKSPACE/.known_hosts" -o ServerAliveInterval=30)
+
+                        if [ ! -f "$SSH_KEY_PATH" ]; then
+                            echo "SSH key file not found: $SSH_KEY_PATH"
+                            exit 1
+                        fi
+
+                        SSH_OPTS=(
+                            -i "$SSH_KEY_PATH"
+                            -o StrictHostKeyChecking=accept-new
+                            -o UserKnownHostsFile="$WORKSPACE/.known_hosts"
+                            -o ServerAliveInterval=30
+                        )
+
                         REMOTE="$SSH_USER@$EC2_HOST"
 
-                        ssh "${SSH_OPTS[@]}" "$REMOTE" "mkdir -p ~/${REMOTE_DIR}/nginx"
-                        scp "${SSH_OPTS[@]}" "${BUNDLE_DIR}/docker-compose.yml" "$REMOTE:${REMOTE_DIR}/docker-compose.yml"
-                        scp "${SSH_OPTS[@]}" "${BUNDLE_DIR}/nginx/default.conf" "$REMOTE:${REMOTE_DIR}/nginx/default.conf"
-                        scp "${SSH_OPTS[@]}" "$ENV_FILE" "$REMOTE:${REMOTE_DIR}/.env.new"
+                        echo "Connecting to EC2..."
 
-                        # Docker Hub login on the server (password is sent through stdin, never printed)
-                        printf '%s' "$DH_PASS" | ssh "${SSH_OPTS[@]}" "$REMOTE" "docker login -u '$DH_USER' --password-stdin"
+                        ssh "${SSH_OPTS[@]}" "$REMOTE" \
+                            "mkdir -p ~/${REMOTE_DIR}/nginx"
 
-                        ssh "${SSH_OPTS[@]}" "$REMOTE" "IMAGE_NAME=${IMAGE_NAME} IMAGE_TAG=${IMAGE_TAG} REMOTE_DIR=${REMOTE_DIR} bash -s" <<'REMOTE_SCRIPT'
+                        scp "${SSH_OPTS[@]}" \
+                            "${BUNDLE_DIR}/docker-compose.yml" \
+                            "$REMOTE:${REMOTE_DIR}/docker-compose.yml"
+
+                        scp "${SSH_OPTS[@]}" \
+                            "${BUNDLE_DIR}/nginx/default.conf" \
+                            "$REMOTE:${REMOTE_DIR}/nginx/default.conf"
+
+                        # Docker Hub login on EC2
+                        printf '%s' "$DH_PASS" |
+                            ssh "${SSH_OPTS[@]}" "$REMOTE" \
+                            "docker login -u '$DH_USER' --password-stdin"
+
+                        # Deploy application
+                        ssh "${SSH_OPTS[@]}" "$REMOTE" \
+                            "IMAGE_NAME='${IMAGE_NAME}' IMAGE_TAG='${IMAGE_TAG}' REMOTE_DIR='${REMOTE_DIR}' bash -s" <<'REMOTE_SCRIPT'
+
 set -euo pipefail
+
 cd ~/"${REMOTE_DIR}"
-# Keep the secrets from Jenkins, but pin the image name and tag to this build
-grep -v -e '^APP_TAG=' -e '^IMAGE_NAME=' .env.new > .env || true
-echo "IMAGE_NAME=${IMAGE_NAME}" >> .env
-echo "APP_TAG=${IMAGE_TAG}" >> .env
-rm -f .env.new
+
+# Keep existing environment configuration
+if [ ! -f .env ]; then
+    echo "ERROR: Existing .env file not found on EC2."
+    exit 1
+fi
+
+grep -v -e '^APP_TAG=' -e '^IMAGE_NAME=' .env > .env.tmp || true
+
+echo "IMAGE_NAME=${IMAGE_NAME}" >> .env.tmp
+echo "APP_TAG=${IMAGE_TAG}" >> .env.tmp
+
+mv .env.tmp .env
 chmod 600 .env
+
 docker compose pull web
 docker compose up -d --remove-orphans
+
 docker logout
 docker image prune -f > /dev/null
+
 REMOTE_SCRIPT
                     '''
                 }
@@ -137,31 +198,42 @@ REMOTE_SCRIPT
 
         stage('Verify Application Deployment') {
             steps {
-                withCredentials([
-                    sshUserPrivateKey(credentialsId: 'ec2-ssh-key', keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER'),
-                    string(credentialsId: 'ec2-host', variable: 'EC2_HOST')
-                ]) {
-                    sh '''#!/bin/bash
-                        set -euo pipefail
-                        SSH_OPTS=(-i "$SSH_KEY" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$WORKSPACE/.known_hosts")
-                        ssh "${SSH_OPTS[@]}" "$SSH_USER@$EC2_HOST" "cd ~/${REMOTE_DIR} && docker compose ps"
-                        # /health also checks the database connection
-                        curl -fsS --retry 12 --retry-delay 5 --retry-connrefused --max-time 10 "http://${EC2_HOST}/health"
-                        echo
-                        echo "Deployment verified - the application is live."
-                    '''
-                }
+                sh '''#!/bin/bash
+                    set -euo pipefail
+
+                    SSH_OPTS=(
+                        -i "$SSH_KEY_PATH"
+                        -o StrictHostKeyChecking=accept-new
+                        -o UserKnownHostsFile="$WORKSPACE/.known_hosts"
+                    )
+
+                    ssh "${SSH_OPTS[@]}" \
+                        "$SSH_USER@$EC2_HOST" \
+                        "cd ~/${REMOTE_DIR} && docker compose ps"
+
+                    curl -fsS \
+                        --retry 12 \
+                        --retry-delay 5 \
+                        --retry-connrefused \
+                        --max-time 10 \
+                        "http://${EC2_HOST}/health"
+
+                    echo
+                    echo "Deployment verified successfully!"
+                '''
             }
         }
     }
 
     post {
         success {
-            echo "Build #${env.BUILD_NUMBER} deployed successfully (${env.IMAGE_NAME}:${env.IMAGE_TAG})."
+            echo "Build #${env.BUILD_NUMBER} deployed successfully."
         }
+
         failure {
-            echo "Build #${env.BUILD_NUMBER} failed - open the stage that is red and read its log."
+            echo "Build #${env.BUILD_NUMBER} failed. Check Console Output."
         }
+
         always {
             sh 'rm -rf "${BUNDLE_DIR}" .venv .known_hosts || true'
             sh 'docker image prune -f > /dev/null || true'
