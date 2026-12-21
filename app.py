@@ -1,16 +1,21 @@
-import os import time import csv import io from decimal import Decimal,
-InvalidOperation
+import os
+import time
+import csv
+import io
+from decimal
+import Decimal,InvalidOperation
 
-from flask import ( Flask, request, redirect, url_for,
-render_template_string, flash, Response ) import pymysql
+from flask import ( Flask, request, redirect, url_for,render_template_string, flash, Response )
+import pymysql
 
-app = Flask(name) app.secret_key = os.getenv(“FLASK_SECRET_KEY”,
-“ems-development-key”)
+app = Flask(name)
+app.secret_key = os.getenv(“FLASK_SECRET_KEY”,“ems-development-key”)
 
-DB_HOST = os.getenv(“DB_HOST”, “db”) DB_PORT = int(os.getenv(“DB_PORT”,
-“3306”)) DB_NAME = os.getenv(“DB_NAME”, “ems_db”) DB_USER =
-os.getenv(“DB_USER”, “appuser”) DB_PASSWORD = os.getenv(“DB_PASSWORD”,
-“apppassword”)
+DB_HOST = os.getenv(“DB_HOST”, “db”)
+DB_PORT = int(os.getenv(“DB_PORT”,“3306”))
+DB_NAME = os.getenv(“DB_NAME”, “ems_db”)
+DB_USER =os.getenv(“DB_USER”, “appuser”)
+DB_PASSWORD = os.getenv(“DB_PASSWORD”,“apppassword”)
 
 PER_PAGE = 8
 
